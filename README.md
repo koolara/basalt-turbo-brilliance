@@ -11,23 +11,46 @@ This repository contains the server patch and launch scripts. The weights, visio
 DFlash2 drafter, chat templates and the NemoChonk expert profile live in the two model
 repositories above.
 
-## What the patch changes
+## Why this patch exists and what changed
 
 Basalt-Ampere v0.12.0 drives Mistral 5 and Qwen4 chat with native encoders. The
 `--chat-template-file` option is refused for those dialects, so a fine-tune whose
 `help` system and Turbo Brilliance modes live in a GGUF chat template cannot activate them.
+
+The purpose of the patch is to make DavidAU's `help` menu and Turbo Brilliance mode system
+usable with these packs without changing the engine's default chat behavior, output
+parser, weights or profile.
 
 The patch allows an explicit external Jinja template for the `mistral5` and `qwen4`
 dialects and renders it through the existing `serve.frontend.ChatTemplate` layer. It
 also wraps bare tool declarations in the OpenAI function envelope expected by DavidAU's
 templates. The native encoders remain the default when no template is supplied.
 
-- The engine binary, C++ sources, model weights and profiles are not changed.
-- The change is in `serve/server.py` and `serve/models/mistral5.py` only.
+### Files changed
+
+| File | Change |
+|---|---|
+| `serve/server.py` | Accepts `--chat-template-file` for the `mistral5` and `qwen4` dialects and renders it through the external-template wrapper. |
+| `serve/models/mistral5.py` | Adds `Mistral5JinjaTemplate`, which delegates rendering to `serve.frontend.ChatTemplate` and wraps bare tool declarations as OpenAI `function` objects. |
+| Everything else | Unchanged: C++ engine and kernels, tokenizer, parser, weights, profile and default behavior without an external template. |
+
+The patch file in this repository is `patches/0001-external-jinja.patch`; it is the only
+code change outside the launch scripts.
+
 - The patch was tested against Basalt-Ampere `ampere-sm86` at commit
   `ac99772114304fcb552c85c8bed71c7d2957ca11` and with the published
   `v0.12.0-ampere.4` Linux build.
 - Both models were run with the patch: help, tools, vision and long context.
+
+## Install sequence
+
+1. Install [Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere/releases) `v0.12.0-ampere.4`
+   (or a compatible v0.12.0 checkout with its Python 3.12 environment).
+2. Apply `patches/0001-external-jinja.patch` to the Basalt-Ampere directory.
+3. Download both Hugging Face model repositories into the layout below.
+4. Start `scripts/start-qwen4-basalt.sh` or `scripts/start-nemochonk-basalt.sh`.
+
+Detailed requirements, patch commands, model layout and launch commands follow below.
 
 ## Requirements
 
@@ -134,6 +157,43 @@ bin/basalt serve "$HOME/models/nemochonk-basalt/NemoChonk-Turbo-Heretic-IQ3_XXS.
 
 The exact `basalt` program lives under the installed Basalt-Ampere directory, for
 example `$HOME/models/basalt-ampere/basalt-v0.12.0-ampere.4-linux-x64/bin/basalt`.
+
+## Inference speed
+
+All numbers below are from one machine: RTX 3070 Laptop 8 GB, 62 GB RAM, CUDA 13.5,
+driver 620.85.02, Linux x86-64, AVX2. They are single-machine measurements, not a
+controlled comparison with another engine; prompt content, sampling and background load
+move the numbers.
+
+### Qwen4 Q6_K with DFlash2
+
+Settings: 1M context, `--kv nvfp4 --kv-resident 131072`, `--ple-io direct`,
+`--vision dynamic`, DFlash2 selected automatically. No MTP.
+
+| Test | Prompt / completion | Speed | Notes |
+|---|---|---|---|
+| Help via API | 3 613 prompt tokens; 5 632 completion | Prompt read 2.2 s (1 651 tok/s); decode 99.7 tok/s | temperature 1.0, reasoning high; DFlash2 acceptance 72%, `dl=3.5` |
+| Help without DFlash2 (same 1M/nvfp4 setup) | 5 711 completion tokens | About 84.4 s (69 tok/s) | reference without the drafter; same prompt/settings |
+| Short chat | 46 completion tokens | 73.3 tok/s | reasoning low; DFlash2 acceptance 54%, `dl=2.1` |
+| Full 1M prompt | 1 000 037 prompt tokens; 5 completion | Prompt read 905.1 s (1 105 tok/s); 5 tokens at 46.2 tok/s | reasoning off; `finish=stop`; DFlash2 acceptance 83% |
+
+### NemoChonk IQ3_XXS
+
+Settings: 512K context, `--kv-resident host`, 28x512 profile, no MTP and no speculative
+decoding. Measurements used `reasoning_effort=low`.
+
+| Context / test | Prompt tokens | Prefill | Decode | Wall time |
+|---|---:|---:|---:|---:|
+| 32K, short | 29 | 64.3 tok/s | 52.5 tok/s | 1.65 s |
+| 32K, 4K prompt | 2 941 | 627.7 tok/s | 51.2 tok/s | 5.34 s |
+| 512K, short | 29 | 57.9 tok/s | 53.2 tok/s | 1.62 s |
+| 512K, 4K prompt | 2 929 | 650.0 tok/s | 50.2 tok/s | 5.16 s |
+| 512K, long prompt | 45 990 | 619.5 tok/s | 58.4 tok/s | 74.52 s |
+| 512K + vision, image | 514 (484 image tokens) | 274.9 tok/s | 51.0 tok/s | 3.52 s |
+
+For comparison, the earlier llama.cpp run of the same IQ3_XXS source and DavidAU
+projector on this machine measured 222.0 tok/s prefill and 31.2 tok/s decode on a 4K
+prompt at 32K. Basalt-Ampere was faster in that comparison.
 
 ## Model notes
 
