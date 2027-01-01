@@ -1,0 +1,59 @@
+--- a/serve/server.py
++++ b/serve/server.py
+@@ -441,13 +441,19 @@
+     dialect = dialect_for(cfg.get("arch"), template, cfg.get("chat_protocol"))
+     given = None
+     if a.chat_template_file:
+-        if not dialect.uses_template_source:
++        # Mistral 5 normally uses its native encoder, but an explicit external Jinja template is
++        # allowed for fine-tunes whose modes/help live in their GGUF chat template.
++        if not dialect.uses_template_source and dialect.name not in ("mistral5", "qwen4"):
+             raise ModelError(f"--chat-template-file: {dialect.name} writes its chat with its own encoder, not with Jinja")
+         from jinja2 import TemplateError      # the template's own failures, named by the file that holds it
+         try:
+             template = Path(a.chat_template_file).read_text(encoding="utf-8")
+             # built here, so a template that cannot be read or compiled stops the start, not the first request
+-            given = dialect.template(template)
++            if dialect.name in ("mistral5", "qwen4"):
++                from serve.models.mistral5 import Mistral5JinjaTemplate
++                given = Mistral5JinjaTemplate(template)
++            else:
++                given = dialect.template(template)
+         except (OSError, ValueError, TemplateError) as e:
+             raise ModelError(f"--chat-template-file {a.chat_template_file}: {e}") from None
+     has_grammar = False
+--- a/serve/models/mistral5.py
++++ b/serve/models/mistral5.py
+@@ -200,6 +200,32 @@
+         return "".join(texts), plain, cuts[:-1]
+ 
+ 
++class Mistral5JinjaTemplate:
++    """A Mistral 5-compatible external Jinja template (e.g. DavidAU's Turbo Brilliance).
++
++    Basalt hands Jinja templates bare function declarations, while the DavidAU
++    template iterates OpenAI `{"type": "function", "function": {...}}` objects.
++    This wrapper adds that envelope without changing the server's parser or tools.
++    """
++
++    def __init__(self, source: str):
++        from serve.frontend import ChatTemplate
++
++        self.source = source
++        self._renderer = ChatTemplate(source)
++
++    def render(self, messages, tools=None, add_generation_prompt=True, **kwargs):
++        if tools:
++            wrapped = []
++            for tool in tools:
++                if isinstance(tool, dict) and ("function" in tool or tool.get("type") == "function"):
++                    wrapped.append(tool)
++                else:
++                    wrapped.append({"type": "function", "function": tool})
++            tools = wrapped
++        return self._renderer.render(messages, tools=tools, add_generation_prompt=add_generation_prompt, **kwargs)
++
++
+ def _finite_number(raw: str) -> float:
+     value = float(raw)
+     if not math.isfinite(value):
